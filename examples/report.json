@@ -1,0 +1,18 @@
+{
+  "tool": "mcp-doorcheck",
+  "url": "https://mcp.example.com/mcp",
+  "why_allowed": "you confirmed you run mcp.example.com (--i-own)",
+  "requests_sent": 20,
+  "summary": {"fail": 1, "warn": 0, "pass": 11, "skip": 1, "error": 0},
+  "findings": [
+    {
+      "id": "TOK-FORGED",
+      "title": "JWT with a forged signature",
+      "result": "fail",
+      "status": 200,
+      "detail": "The server answered a request carrying a JWT with a forged signature (HTTP 200). A token it never issued got through, so the auth check is failing open.",
+      "fix": "Verify the JWT signature against the issuer's published keys (JWKS) and reject it when it does not check out.",
+      "request": "POST /mcp  (a JWT with a forged signature)"
+    }
+  ]
+}

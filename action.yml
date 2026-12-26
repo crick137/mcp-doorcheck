@@ -1,0 +1,48 @@
+name: mcp-doorcheck
+description: >-
+  Check whether your own remote MCP server refuses forged, unsigned, expired and
+  wrong-audience tokens, path and method bypasses, and session replay.
+branding:
+  icon: shield
+  color: purple
+inputs:
+  url:
+    description: URL of your MCP endpoint, e.g. https://staging.example.com/mcp
+    required: true
+  i-own:
+    description: >-
+      The public host you are confirming you run. Must match the URL's host.
+      Leave empty for a localhost or private-network URL.
+    required: false
+    default: ""
+  token:
+    description: >-
+      A real access token for your server (optional). Lets the expired,
+      wrong-audience and query-string checks run. Pass it from a secret.
+    required: false
+    default: ""
+  fail-on:
+    description: "Exit non-zero on: 'fail' (default) or 'never'."
+    required: false
+    default: "fail"
+  extra-args:
+    description: Extra arguments passed through to mcp-doorcheck.
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Run mcp-doorcheck
+      shell: bash
+      env:
+        MCP_DOORCHECK_TOKEN: ${{ inputs.token }}
+      run: |
+        set -euo pipefail
+        args=("${{ inputs.url }}")
+        if [ -n "${{ inputs.i-own }}" ]; then args+=(--i-own "${{ inputs.i-own }}"); fi
+        if [ -n "${{ inputs.extra-args }}" ]; then args+=(${{ inputs.extra-args }}); fi
+        export PYTHONPATH="${{ github.action_path }}/src"
+        python3 -m mcp_doorcheck "${args[@]}" || code=$?
+        code=${code:-0}
+        if [ "${{ inputs.fail-on }}" = "never" ]; then exit 0; fi
+        exit "$code"

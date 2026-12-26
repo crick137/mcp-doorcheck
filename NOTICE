@@ -1,0 +1,5 @@
+mcp-doorcheck
+Copyright (c) 2026 mcp-doorcheck contributors
+
+This tool checks MCP servers you operate for authorization weaknesses. Use it
+only against servers you run or have written permission to test.

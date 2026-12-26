@@ -1,0 +1,86 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: python ${{ matrix.python }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+        python: ["3.9", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install pytest
+      - run: python -m pytest -q
+
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install build && python -m build
+      - name: The installed command runs
+        run: |
+          python -m pip install dist/*.whl
+          mcp-doorcheck --version
+
+  action:
+    # Runs the composite action against a throwaway vulnerable server on
+    # localhost and checks it reports a failure.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Start a deliberately broken MCP server on localhost
+        run: |
+          python tools/demo_server.py --bug fail-open --port 8765 &
+          for i in $(seq 1 20); do
+            curl -sf -o /dev/null "http://127.0.0.1:8765/jwks" && break || sleep 0.3
+          done
+      - name: mcp-doorcheck should fail on it
+        uses: ./
+        with:
+          url: http://127.0.0.1:8765/mcp
+          fail-on: never
+      - name: And exit non-zero without fail-on=never
+        continue-on-error: true
+        id: strict
+        uses: ./
+        with:
+          url: http://127.0.0.1:8765/mcp
+      - name: Confirm it failed
+        run: |
+          if [ "${{ steps.strict.outcome }}" != "failure" ]; then
+            echo "::error::mcp-doorcheck did not fail on a broken server"; exit 1
+          fi
+
+  no-claude-files:
+    # This repository must never contain .claude files or folders.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: No .claude in the tree
+        run: |
+          if git ls-files | grep -E '(^|/)\.claude(/|$)'; then echo "::error::.claude files are tracked"; exit 1; fi
+      - name: No .claude in the history
+        run: |
+          if git log --all --name-only --format= | grep -E '(^|/)\.claude(/|$)'; then echo "::error::.claude files are in the history"; exit 1; fi
+      - name: .gitignore keeps .claude out
+        run: grep -qxE '\.claude/?' .gitignore
