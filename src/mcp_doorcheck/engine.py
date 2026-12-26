@@ -20,6 +20,10 @@ def check_server(url: str, why_allowed: str, token: Optional[str] = None,
 
     baseline, requires_auth = probes.probe_no_token(client)
     report.add(baseline)
+    if baseline.probe_id == "REACH":
+        # Could not reach the server; nothing else can run.
+        report.requests_sent = client.sent
+        return report
 
     challenge_resp = None
     if not requires_auth:

@@ -103,3 +103,13 @@ def test_fail_open_sets_failure_count():
     bugs.fail_open = True
     report = _check(bugs)
     assert report.failed >= 1
+
+
+def test_unreachable_server_reports_error():
+    # Nothing listening on this port.
+    report = check_server("http://127.0.0.1:9/mcp", "test", token=None, delay=0.0, timeout=1.0,
+                          skip_discovery=True)
+    ids = {f.probe_id: f.result for f in report.findings}
+    from mcp_doorcheck.model import ERROR
+    assert ids.get("REACH") == ERROR
+    assert len(report.findings) == 1

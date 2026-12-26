@@ -89,6 +89,12 @@ def probe_no_token(client: Client) -> Tuple[Finding, bool]:
     """
     t = client.target
     resp = client.request("POST", t.path, JSON_HEADERS, _tools_list())
+    if resp.error is not None:
+        return (Finding(
+            "REACH", "Server reachable", ERROR,
+            detail=f"Could not reach {t.origin}{t.bare_path}: {resp.error}. "
+                   "Check the URL, that the server is running, and that it is reachable from here.",
+            fix="", request=_request_line("POST", t.path, "no token")), False)
     if _let_in(resp):
         return (Finding(
             "AUTH-NONE", "Answers with no token",

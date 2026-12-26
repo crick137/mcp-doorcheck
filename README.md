@@ -178,9 +178,17 @@ python -m pip install pytest
 python -m pytest -q
 ```
 
-The tests run every probe against a local lab server (`tests/labserver.py`)
-with each bug switched on and off, so a change that stops catching a bug fails
-the suite.
+The suite runs every probe against two local servers, with each bug switched on
+and off, so a change that stops catching a bug fails the tests:
+
+- `tests/realserver.py` verifies RS256 **for real** against an embedded
+  throwaway 2048-bit key, and the harness signs genuine tokens. This proves the
+  forged-token, `alg=none`, RS256/HS256-confusion, path, method, session and
+  no-auth checks against a server doing true signature validation, and that a
+  correctly secured server comes back clean.
+- `tests/labserver.py` uses a stand-in signature so the audience and expiry
+  checks can be exercised on their own (a real signature can't be forged with
+  changed claims, which is the point of `TOK-FORGED`).
 
 ## License
 
