@@ -69,9 +69,13 @@ the probes space themselves out so a run stays gentle.
 
 ## Install
 
+It isn't on PyPI yet, so install it from GitHub:
+
 ```
-pipx install mcp-doorcheck     # or: pip install mcp-doorcheck
+pipx install git+https://github.com/mahabub407/mcp-doorcheck
 ```
+
+or `pip install git+https://github.com/mahabub407/mcp-doorcheck`.
 
 Pure Python standard library, no dependencies, Python 3.9+. You can also run it
 straight from a clone:
@@ -136,7 +140,7 @@ together with `TOK-FORGED`.
 Run it against a preview deployment on every push with the bundled action:
 
 ```yaml
-- uses: mahabub407/mcp-doorcheck@v1
+- uses: mahabub407/mcp-doorcheck@main
   with:
     url: https://staging.example.com/mcp
     i-own: staging.example.com
