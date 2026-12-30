@@ -3,6 +3,8 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from labserver import Bugs, LabServer  # noqa: E402
@@ -96,6 +98,42 @@ def test_open_server_warns():
     with LabServer(bugs) as lab:
         report = check_server(lab.url, "test", token=None, delay=0.0)
     assert _result(report, "AUTH-NONE") == WARN
+
+
+def _session_bugs(**on):
+    bugs = Bugs()
+    bugs.needs_session = True
+    for name in on:
+        setattr(bugs, name, True)
+    return bugs
+
+
+@pytest.mark.parametrize("bug, probe_id, want", [
+    ("fail_open", "TOK-RANDOM", FAIL),
+    ("fail_open", "TOK-FORGED", FAIL),
+    ("accept_alg_none", "TOK-ALG-NONE", FAIL),
+    ("no_expiry_check", "TOK-EXPIRED", FAIL),
+    ("no_audience_check", "TOK-AUD", FAIL),
+    ("accept_query_token", "TOK-QUERY", WARN),
+    ("session_is_auth", "SESS-REPLAY", FAIL),
+    ("no_auth", "AUTH-NONE", WARN),
+])
+def test_bugs_are_caught_behind_a_session(bug, probe_id, want):
+    # The server answers 400 to every token until a session is open.
+    assert _result(_check(_session_bugs(**{bug: True})), probe_id) == want
+
+
+def test_secure_server_with_sessions_has_no_failures():
+    report = _check(_session_bugs())
+    assert not [f.probe_id for f in report.findings if f.result in (FAIL, WARN)]
+    assert _result(report, "TOK-RANDOM") == PASS
+
+
+def test_probe_sessions_are_closed():
+    with LabServer(_session_bugs(fail_open=True)) as lab:
+        report = check_server(lab.url, "test", token=lab.good_token, delay=0.0)
+        assert report.failed
+        assert not lab.httpd.RequestHandlerClass.sessions
 
 
 def test_fail_open_sets_failure_count():

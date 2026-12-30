@@ -1,7 +1,7 @@
 """The checks mcp-doorcheck runs against a remote MCP server.
 
-Each probe sends one request that a correct server must refuse, then reads the
-answer. A probe fails when the server *let the request in* -- that is, answered
+Each probe sends a request that a correct server must refuse, then reads the
+answer. If the server wants a session first, the probe opens one the same way. A probe fails when the server *let the request in* -- that is, answered
 the MCP call instead of returning 401/403. None of the probes calls a real tool
 (the tools/call probe names a tool that does not exist), so nothing the server
 does has a side effect.
@@ -24,6 +24,7 @@ from .http import Client, Response, Target
 from .model import ERROR, FAIL, Finding, PASS, SKIP, WARN
 
 PROTOCOL = "2026-07-28"
+SESSION_PROTOCOL = "2025-11-25"  # the last version that starts with initialize
 JSON_HEADERS = [("Content-Type", "application/json"),
                 ("Accept", "application/json, text/event-stream"),
                 ("MCP-Protocol-Version", PROTOCOL)]
@@ -70,6 +71,49 @@ def _let_in(resp: Response) -> bool:
     return False
 
 
+def _open_session(client: Client, path: str,
+                  headers: List[Tuple[str, str]]) -> Tuple[Response, List[Tuple[str, str]], Optional[str]]:
+    """Send initialize. Returns the answer, the headers for the calls that
+    follow it, and the session id if the server gave one."""
+    plain = [(k, v) for k, v in headers if k.lower() != "mcp-protocol-version"]
+    resp = client.request("POST", path, plain, _rpc("initialize", {
+        "protocolVersion": SESSION_PROTOCOL, "capabilities": {},
+        "clientInfo": {"name": "mcp-doorcheck", "version": "0"}}))
+    version = SESSION_PROTOCOL
+    for msg in resp.messages():
+        result = msg.get("result")
+        if isinstance(result, dict) and isinstance(result.get("protocolVersion"), str):
+            version = result["protocolVersion"]
+    after = plain + [("MCP-Protocol-Version", version)]
+    sid = resp.header("Mcp-Session-Id")
+    if sid:
+        after.append(("Mcp-Session-Id", sid))
+    return resp, after, sid
+
+
+def _list_tools(client: Client, path: str, headers: List[Tuple[str, str]]) -> Response:
+    """Ask for the tool list, opening a session first if the server wants one.
+
+    Many servers answer 400 to anything sent before initialize, whatever the
+    token. That is not a refusal of the token, so try again the way a client
+    would: initialize with the same headers, then ask with the session id.
+    """
+    resp = client.request("POST", path, headers, _tools_list())
+    if resp.error is not None or resp.status in (401, 403) or _let_in(resp):
+        return resp
+    init, after, sid = _open_session(client, path, headers)
+    if init.status in (401, 403):
+        return init
+    if not _let_in(init):
+        return resp
+    client.request("POST", path, after, json.dumps(
+        {"jsonrpc": "2.0", "method": "notifications/initialized"}).encode())
+    resp = client.request("POST", path, after, _tools_list())
+    if sid:
+        client.request("DELETE", path, after)  # don't leave the session open
+    return resp
+
+
 def _refusal_detail(resp: Response) -> str:
     if resp.error is not None:
         return f"no HTTP answer ({resp.error})"
@@ -88,7 +132,7 @@ def probe_no_token(client: Client) -> Tuple[Finding, bool]:
     Returns the finding and whether the server appears to require auth at all.
     """
     t = client.target
-    resp = client.request("POST", t.path, JSON_HEADERS, _tools_list())
+    resp = _list_tools(client, t.path, JSON_HEADERS)
     if resp.error is not None:
         return (Finding(
             "REACH", "Server reachable", ERROR,
@@ -125,7 +169,7 @@ def probe_no_token(client: Client) -> Tuple[Finding, bool]:
 
 def _bad_token_probe(client: Client, pid: str, title: str, token: str, note: str, fix: str) -> Finding:
     t = client.target
-    resp = client.request("POST", t.path, _bearer(token), _tools_list())
+    resp = _list_tools(client, t.path, _bearer(token))
     if _let_in(resp):
         return Finding(pid, title, FAIL,
                        detail=f"The server answered a request carrying {note} (HTTP {resp.status}). "
@@ -184,7 +228,7 @@ def probe_expired(client: Client, real_token: Optional[str]) -> Finding:
     past = int(time.time()) - 7200
     token = jwt.resign_unsigned(real_token, payload_changes={"exp": past, "iat": past - 60}, keep_signature=True)
     t = client.target
-    resp = client.request("POST", t.path, _bearer(token), _tools_list())
+    resp = _list_tools(client, t.path, _bearer(token))
     # The signature is now wrong (claims changed), so a refusal here may be the
     # signature, not the clock. Report carefully.
     if _let_in(resp):
@@ -206,7 +250,7 @@ def probe_wrong_audience(client: Client, real_token: Optional[str]) -> Finding:
     token = jwt.resign_unsigned(real_token, payload_changes={"aud": "https://not-this-server.example"},
                                 keep_signature=True)
     t = client.target
-    resp = client.request("POST", t.path, _bearer(token), _tools_list())
+    resp = _list_tools(client, t.path, _bearer(token))
     if _let_in(resp):
         return Finding("TOK-AUD", "Wrong-audience token", FAIL,
                        detail=f"A token whose aud names another server was answered (HTTP {resp.status}). "
@@ -236,7 +280,7 @@ def probe_alg_confusion(client: Client, jwks: Optional[list]) -> Finding:
                        "scope": "mcp:tools"}
             token = jwt.encode(header, payload, key=secret)
             t = client.target
-            resp = client.request("POST", t.path, _bearer(token), _tools_list())
+            resp = _list_tools(client, t.path, _bearer(token))
             if _let_in(resp):
                 return Finding("TOK-ALG-CONF", "RS256/HS256 confusion", FAIL,
                                detail=f"A token signed HS256 with the server's own public key was answered "
@@ -255,7 +299,7 @@ def probe_query_token(client: Client, real_token: Optional[str]) -> Finding:
     t = client.target
     sep = "&" if "?" in t.path else "?"
     path = f"{t.path}{sep}access_token={real_token}"
-    resp = client.request("POST", path, JSON_HEADERS, _tools_list())
+    resp = _list_tools(client, path, JSON_HEADERS)
     if _let_in(resp):
         return Finding("TOK-QUERY", "Token in the URL", WARN,
                        detail=f"A token passed in the query string was accepted (HTTP {resp.status}). "
@@ -271,7 +315,7 @@ def probe_query_token(client: Client, real_token: Optional[str]) -> Finding:
 
 def _path_trick(client: Client, pid: str, title: str, path: str, note: str) -> Finding:
     t = client.target
-    resp = client.request("POST", path, JSON_HEADERS, _tools_list())
+    resp = _list_tools(client, path, JSON_HEADERS)
     if _let_in(resp):
         return Finding(pid, title, FAIL,
                        detail=f"An unauthenticated request to {note} was answered (HTTP {resp.status}). "
@@ -322,15 +366,12 @@ def probe_session_replay(client: Client) -> Finding:
     """Open a session with no token; if the server hands back an Mcp-Session-Id
     and then honours it without a token, the session is a second way in."""
     t = client.target
-    init = client.request("POST", t.path, JSON_HEADERS, _rpc("initialize", {
-        "protocolVersion": PROTOCOL, "capabilities": {},
-        "clientInfo": {"name": "mcp-doorcheck", "version": "0"}}))
-    sid = init.header("Mcp-Session-Id")
+    _, after, sid = _open_session(client, t.path, JSON_HEADERS)
     if not sid:
         return Finding("SESS-REPLAY", "Session id without a token", SKIP,
                        detail="The server issued no Mcp-Session-Id to an unauthenticated initialize, "
                               "so there is no session to replay.")
-    resp = client.request("POST", t.path, JSON_HEADERS + [("Mcp-Session-Id", sid)], _tools_list())
+    resp = client.request("POST", t.path, after, _tools_list())
     if _let_in(resp):
         return Finding("SESS-REPLAY", "Session id without a token", FAIL,
                        detail=f"An unauthenticated initialize returned a session id, and reusing it (still with "

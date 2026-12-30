@@ -50,6 +50,7 @@ class Bugs:
     session_is_auth = False      # a session id stands in for a token
     accept_query_token = False
     no_auth = False              # open server: answer everyone
+    needs_session = False        # not a bug: 400 until initialize, as older servers do
 
 
 def make_good_jwt(origin: str) -> str:
@@ -180,10 +181,21 @@ class Handler(BaseHTTPRequestHandler):
             self._unauth()
             return
 
+        if self.bugs.needs_session and method != "initialize" and self.command == "POST" and (
+                self.headers.get("Mcp-Session-Id") not in self.sessions
+                or self.headers.get("MCP-Protocol-Version") != "2025-11-25"):
+            self._send(400, json.dumps({"jsonrpc": "2.0", "id": None, "error": {
+                "code": -32600, "message": "Bad Request: Missing session ID"}}).encode(),
+                       {"Content-Type": "application/json"})
+            return
+        if self.command == "DELETE":
+            self.sessions.discard(self.headers.get("Mcp-Session-Id"))
+
         if method == "initialize":
             sid = "lab-session-%d" % int(time.time() * 1_000_000)
             self.sessions.add(sid)
-            self._rpc_result(rid, {"protocolVersion": "2026-07-28", "capabilities": {},
+            version = "2025-11-25" if self.bugs.needs_session else "2026-07-28"
+            self._rpc_result(rid, {"protocolVersion": version, "capabilities": {},
                                    "serverInfo": {"name": "lab", "version": "0"}},
                              extra={"Mcp-Session-Id": sid})
             return
